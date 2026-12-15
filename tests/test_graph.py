@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from cljobs.classify import cached
-from cljobs.graph import build_graph, run_search
+from cljobs.graph import build_graph, normalize_job_type, run_search
 from cljobs.models import Assessment, Origin
 from cljobs.source import CraigslistBlocked, parse_posting, parse_search_page
 
@@ -32,11 +32,11 @@ class FakeSource:
         return parse_posting((FIX / name).read_text(), listing)
 
 
-def stub_classifier(postings, hints):
+def stub_classifier(postings, hints, job_type=""):
     out = []
     for p in postings:
         scammy = "check_deposit" in hints.get(p.id, [])
-        out.append(Assessment(id=p.id, entry_level=True, confidence=0.9, evidence=["no experience"],
+        out.append(Assessment(id=p.id, matches=True, confidence=0.9, evidence=["no experience"],
                               scam_risk="high" if scammy else "low", scam_signals=hints.get(p.id, []),
                               summary=p.title))
     return out
@@ -59,8 +59,8 @@ def test_pipeline():
 
 
 def test_regex_escalates_low_llm_risk():
-    def naive(postings, hints):
-        return [Assessment(id=p.id, entry_level=True, confidence=0.8, evidence=[], scam_risk="low",
+    def naive(postings, hints, job_type):
+        return [Assessment(id=p.id, matches=True, confidence=0.8, evidence=[], scam_risk="low",
                            summary=p.title) for p in postings]
     state = run_search(build_graph(FakeSource(), naive, geocoder=geocoder), "02139", 10)
     pa = next(r for r in state["results"] if "Personal Assistant" in r["title"])
@@ -76,10 +76,50 @@ def test_blocked_stops_cleanly():
 
 def test_cached_classifier_skips_seen():
     calls = []
-    def counting(postings, hints):
+    def counting(postings, hints, job_type):
         calls.append(len(postings))
-        return stub_classifier(postings, hints)
+        return stub_classifier(postings, hints, job_type)
     graph = build_graph(FakeSource(), cached(counting), geocoder=geocoder)
     run_search(graph, "02139", 10)
     run_search(graph, "02139", 10)
     assert calls == [2]
+
+
+def test_job_type_uses_shortlist_not_entry_level_rules():
+    src, asked = FakeSource(), []
+
+    def picker(listings, job_type):
+        asked.append(job_type)
+        return {"7801234568": 3}  # Senior Software Engineer, which the entry-level rules reject
+
+    graph = build_graph(src, stub_classifier, geocoder=geocoder, title_picker=picker)
+    state = run_search(graph, "02139", 10, job_type="senior  software jobs")
+    assert asked == ["senior software jobs"]
+    assert src.detail_calls == ["7801234568"]  # only shortlisted titles cost a request
+    assert len(state["results"]) == 1
+
+
+def test_shortlist_opens_best_fit_first():
+    src = FakeSource()
+    graph = build_graph(src, stub_classifier, geocoder=geocoder,
+                        title_picker=lambda ls, _: {l.id: 3 if l.id == "7801234569" else 1 for l in ls})
+    state = run_search(graph, "02139", 10, job_type="assistant", max_details=1)
+    assert src.detail_calls == ["7801234569"]
+    assert state["stats"]["over_detail_limit"] > 0
+
+
+def test_asking_for_entry_level_by_name_uses_the_default():
+    assert normalize_job_type("Entry level jobs") == normalize_job_type("entry-level") == ""
+    assert normalize_job_type("entry level warehouse") == "entry level warehouse"
+
+
+def test_cache_is_per_job_type():
+    calls = []
+    def counting(postings, hints, job_type):
+        calls.append(job_type)
+        return stub_classifier(postings, hints, job_type)
+    graph = build_graph(FakeSource(), cached(counting), geocoder=geocoder,
+                        title_picker=lambda ls, _: {l.id: 2 for l in ls})
+    for job_type in ("", "driving", "driving"):
+        run_search(graph, "02139", 10, job_type=job_type)
+    assert calls == ["", "driving"]

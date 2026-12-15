@@ -1,7 +1,7 @@
 [project]
 name = "cljobs"
 version = "0.1.0"
-description = "Entry-level Craigslist job finder: LangGraph pipeline + ReAct agent"
+description = "Craigslist job finder, entry-level by default: LangGraph pipeline + ReAct agent"
 requires-python = ">=3.11"
 dependencies = [
   "langgraph>=1.0",

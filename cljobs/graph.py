@@ -1,9 +1,11 @@
 """The deterministic pipeline, as a LangGraph StateGraph.
 
-resolve -> search -> dedupe -> prefilter -> fetch_details -> classify -> rank
+resolve -> search -> dedupe -> prefilter | shortlist -> fetch_details -> classify -> rank
 
-The LLM is used in exactly one node (classify). Everything else is plain code,
-so a run costs a known number of Craigslist requests and LLM calls.
+Entry-level searches (the default) choose postings to open with title rules (prefilter).
+Searches for a described job type have no such rules, so an LLM picks titles (shortlist).
+The LLM is used only in shortlist and classify. Everything else is plain code, so a run
+makes a bounded number of Craigslist requests and LLM calls.
 """
 from __future__ import annotations
 
@@ -14,7 +16,7 @@ from typing import Annotated, Any, Callable, TypedDict
 import httpx
 from langgraph.graph import END, START, StateGraph
 
-from .classify import Classifier
+from .classify import Classifier, TitlePicker
 from .geo import haversine_mi, resolve_location
 from .heuristics import SEVERE, check_body, check_title, scam_signals
 from .models import Assessment, Listing, Origin, Posting
@@ -28,6 +30,7 @@ class JobSearchState(TypedDict, total=False):
     location: str
     radius_mi: int
     query: str
+    job_type: str               # what to look for, in plain words; empty means entry-level
     include_gigs: bool
     max_details: int
     sites: list[str]            # optional override of the auto-picked Craigslist sites
@@ -45,12 +48,22 @@ class JobSearchState(TypedDict, total=False):
     notes: Annotated[list[str], operator.add]
 
 
+_ENTRY_LEVEL = re.compile(r"entry[- ]?level(\s+(jobs?|work|positions?))?", re.IGNORECASE)
+
+
+def normalize_job_type(job_type: str | None) -> str:
+    """Asking for "entry level jobs" by name gets the tuned default, not the generic path."""
+    text = " ".join((job_type or "").split())
+    return "" if _ENTRY_LEVEL.fullmatch(text) else text
+
+
 def _norm_title(t: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", t.lower()).strip()
 
 
 def build_graph(source: JobSource, classifier: Classifier,
-                geocoder: Callable[[str], Origin] = resolve_location):
+                geocoder: Callable[[str], Origin] = resolve_location,
+                title_picker: TitlePicker | None = None):
 
     def resolve(state: JobSearchState) -> dict:
         origin = geocoder(state["location"])
@@ -107,6 +120,18 @@ def build_graph(source: JobSource, classifier: Classifier,
         return {"candidates": keep[:limit], "scores": scores,
                 "stats": {**state["stats"], "title_rejected": rejected, "over_detail_limit": max(0, len(keep) - limit)}}
 
+    def shortlist(state: JobSearchState) -> dict:
+        if title_picker is None:
+            raise ValueError("Searching for a job type needs build_graph(..., title_picker=make_title_picker())")
+        listings = state["listings"]
+        fits = title_picker(listings, state["job_type"])
+        keep = [item for item in listings if item.id in fits]
+        keep.sort(key=lambda l: (-fits[l.id], l.distance_mi if l.distance_mi is not None else 1e9))
+        limit = state.get("max_details", 25)
+        return {"candidates": keep[:limit], "scores": fits,
+                "stats": {**state["stats"], "title_rejected": len(listings) - len(keep),
+                          "over_detail_limit": max(0, len(keep) - limit)}}
+
     def fetch_details(state: JobSearchState) -> dict:
         postings, scores, rejected, notes = [], dict(state["scores"]), 0, []
         for item in state["candidates"]:
@@ -118,11 +143,12 @@ def build_graph(source: JobSource, classifier: Classifier,
             except httpx.HTTPError as e:
                 notes.append(f"{item.url}: {e}")
                 continue
-            chk = check_body(p.body)
-            if chk.reject:
-                rejected += 1
-                continue
-            scores[p.id] = scores.get(p.id, 0) + chk.score
+            if not state.get("job_type"):  # these rules only make sense for entry-level
+                chk = check_body(p.body)
+                if chk.reject:
+                    rejected += 1
+                    continue
+                scores[p.id] = scores.get(p.id, 0) + chk.score
             postings.append(p)
         return {"postings": postings, "scores": scores, "notes": notes,
                 "stats": {**state["stats"], "detail_fetched": len(postings) + rejected, "body_rejected": rejected}}
@@ -133,7 +159,7 @@ def build_graph(source: JobSource, classifier: Classifier,
             return {"assessments": {}}
         hints = {p.id: scam_signals(f"{p.title}\n{p.compensation or ''}\n{p.body}") for p in postings}
         assessments = {}
-        for a in classifier(postings, hints):
+        for a in classifier(postings, hints, state.get("job_type", "")):
             if SEVERE & set(hints.get(a.id, [])) and a.scam_risk == "low":
                 a = a.model_copy(update={"scam_risk": "medium",
                                          "scam_signals": a.scam_signals + ["regex: " + ", ".join(sorted(SEVERE & set(hints[a.id])))]})
@@ -142,14 +168,14 @@ def build_graph(source: JobSource, classifier: Classifier,
 
     def rank(state: JobSearchState) -> dict:
         by_id = {p.id: p for p in state.get("postings", [])}
-        results, scams, not_entry = [], 0, 0
+        results, scams, not_matching = [], 0, 0
         for pid, a in state.get("assessments", {}).items():
             p = by_id[pid]
             if a.scam_risk == "high":
                 scams += 1
                 continue
-            if not a.entry_level:
-                not_entry += 1
+            if not a.matches:
+                not_matching += 1
                 continue
             results.append({
                 "title": p.title, "url": p.url, "location": p.location, "distance_mi": p.distance_mi,
@@ -161,20 +187,24 @@ def build_graph(source: JobSource, classifier: Classifier,
                                     r["distance_mi"] if r["distance_mi"] is not None else 1e9))
         return {"results": results,
                 "stats": {**state.get("stats", {}), "matches": len(results),
-                          "scams_dropped": scams, "not_entry_level": not_entry}}
+                          "scams_dropped": scams, "not_matching": not_matching}}
 
     def after_search(state: JobSearchState) -> str:
         return "dedupe" if state.get("listings") else "rank"
 
+    def after_dedupe(state: JobSearchState) -> str:
+        return "shortlist" if state.get("job_type") else "prefilter"
+
     g = StateGraph(JobSearchState)
     for name, fn in [("resolve", resolve), ("search", search), ("dedupe", dedupe), ("prefilter", prefilter),
-                     ("fetch_details", fetch_details), ("classify", classify), ("rank", rank)]:
+                     ("shortlist", shortlist), ("fetch_details", fetch_details), ("classify", classify), ("rank", rank)]:
         g.add_node(name, fn)
     g.add_edge(START, "resolve")
     g.add_edge("resolve", "search")
     g.add_conditional_edges("search", after_search, ["dedupe", "rank"])
-    g.add_edge("dedupe", "prefilter")
+    g.add_conditional_edges("dedupe", after_dedupe, ["prefilter", "shortlist"])
     g.add_edge("prefilter", "fetch_details")
+    g.add_edge("shortlist", "fetch_details")
     g.add_edge("fetch_details", "classify")
     g.add_edge("classify", "rank")
     g.add_edge("rank", END)
@@ -182,8 +212,11 @@ def build_graph(source: JobSource, classifier: Classifier,
 
 
 def run_search(graph, location: str, radius_mi: int = 10, *, query: str = "",
-               include_gigs: bool = False, max_details: int = 25, sites: list[str] | None = None) -> JobSearchState:
+               job_type: str = "", include_gigs: bool = False, max_details: int = 25,
+               sites: list[str] | None = None) -> JobSearchState:
+    """Find entry-level jobs, or jobs matching job_type (plain words) if it's given."""
     state: JobSearchState = {"location": location, "radius_mi": radius_mi, "query": query,
+                             "job_type": normalize_job_type(job_type),
                              "include_gigs": include_gigs, "max_details": max_details, "notes": []}
     if sites:
         state["sites"] = sites

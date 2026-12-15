@@ -1,4 +1,4 @@
-"""Find entry-level jobs on Craigslist with a LangGraph pipeline and an optional ReAct agent."""
+"""Find entry-level (or any described type of) jobs on Craigslist with a LangGraph pipeline and an optional ReAct agent."""
 import warnings
 
 # langchain_core imports pydantic.v1 for backward compatibility, which warns on Python 3.14+.

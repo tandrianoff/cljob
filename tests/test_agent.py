@@ -16,11 +16,12 @@ class ToolCallingFake(GenericFakeChatModel):
 
 def test_agent_calls_pipeline():
     model = ToolCallingFake(messages=iter([
-        AIMessage(content="", tool_calls=[{"name": "find_entry_level_jobs", "id": "1",
+        AIMessage(content="", tool_calls=[{"name": "find_jobs", "id": "1",
                                            "args": {"location": "02139", "radius_mi": 10}}]),
         AIMessage(content="Found 1 job: Warehouse Helper."),
     ]))
-    agent = build_agent(model=model, source=FakeSource(), classifier=stub_classifier, geocoder=geocoder)
+    agent = build_agent(model=model, source=FakeSource(), classifier=stub_classifier, geocoder=geocoder,
+                        title_picker=lambda listings, job_type: {})
     out = agent.invoke({"messages": [{"role": "user", "content": "entry level jobs near 02139"}]},
                        config={"recursion_limit": 12})
     tool_msg = next(m for m in out["messages"] if m.type == "tool")

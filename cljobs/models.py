@@ -44,7 +44,7 @@ class Assessment(BaseModel):
     """LLM verdict for one posting. Also the structured-output schema."""
 
     id: str = Field(description="The posting id exactly as given")
-    entry_level: bool = Field(description="Could someone with little or no experience in this field get hired?")
+    matches: bool = Field(description="Is this the kind of job the user is looking for?")
     confidence: float = Field(description="0 to 1")
     evidence: list[str] = Field(description="Up to 3 short phrases from the posting that justify the decision")
     scam_risk: ScamRisk
@@ -54,3 +54,14 @@ class Assessment(BaseModel):
 
 class BatchAssessment(BaseModel):
     assessments: list[Assessment]
+
+
+class TitlePick(BaseModel):
+    number: int = Field(description="The number in front of the title")
+    fit: Literal[1, 2, 3] = Field(description="3 = clearly fits, 2 = probably, 1 = possible but vague")
+
+
+class TitlePicks(BaseModel):
+    """Structured-output schema for the title shortlist."""
+
+    picks: list[TitlePick]
