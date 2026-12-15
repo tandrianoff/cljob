@@ -9,10 +9,10 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from .models import Assessment, BatchAssessment, Posting
 
-# Any "provider:model" string init_chat_model accepts, e.g. "openai:gpt-5-mini",
+# Any "provider:model" string init_chat_model accepts, e.g. "openai:gpt-6-luna",
 # "anthropic:claude-haiku-5-5", "google_genai:gemini-2.5-flash", "ollama:llama3.1".
 # The provider's API key comes from its usual env var (OPENAI_API_KEY, ANTHROPIC_API_KEY, ...).
-DEFAULT_MODEL = os.environ.get("CLJOBS_MODEL", "openai:gpt-5-mini")
+DEFAULT_MODEL = os.environ.get("CLJOBS_MODEL", "openai:gpt-6-luna")
 MAX_BODY_CHARS = 2500
 
 # (postings, {posting_id: regex scam hits}) -> assessments
@@ -58,7 +58,7 @@ def format_posting(p: Posting, hints: list[str]) -> str:
 
 
 def make_llm_classifier(model: str = DEFAULT_MODEL, batch_size: int = 6) -> Classifier:
-    llm = init_chat_model(model, temperature=0).with_structured_output(BatchAssessment)
+    llm = init_chat_model(model, temperature=1).with_structured_output(BatchAssessment)
 
     def classify(postings: Sequence[Posting], hints: dict[str, list[str]]) -> list[Assessment]:
         out: list[Assessment] = []

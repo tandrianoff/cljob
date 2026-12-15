@@ -19,7 +19,7 @@ def main() -> None:
     ap.add_argument("--max-details", type=int, default=25, help="postings to open and classify (default 25)")
     ap.add_argument("--sites", nargs="*", help="Craigslist sites to search, e.g. boston worcester")
     ap.add_argument("--json", action="store_true", help="print raw JSON")
-    ap.add_argument("--model", help="'provider:model', e.g. openai:gpt-5-mini (default: $CLJOBS_MODEL or openai:gpt-5-mini)")
+    ap.add_argument("--model", help="'provider:model', e.g. openai:gpt-6-luna (default: $CLJOBS_MODEL or openai:gpt-6-luna)")
     ap.add_argument("--chat", action="store_true", help="talk to the ReAct agent instead")
     args = ap.parse_args()
 

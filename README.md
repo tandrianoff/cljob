@@ -18,7 +18,7 @@ pip install -e ".[dev]"
 export OPENAI_API_KEY=...
 ```
 
-The model is provider-agnostic: any `provider:model` string that LangChain's `init_chat_model` accepts. The default is `openai:gpt-5-mini`. To change it, set `CLJOBS_MODEL` or pass `--model`, install the provider's extra, and set its API key:
+The model is provider-agnostic: any `provider:model` string that LangChain's `init_chat_model` accepts. The default is `openai:gpt-6-luna`. To change it, set `CLJOBS_MODEL` or pass `--model`, install the provider's extra, and set its API key:
 
 ```bash
 # Anthropic
